@@ -11,6 +11,49 @@ import { PaginationArgs } from '../../../../common/types'
 
 jest.mock('axios')
 
+const identifiedProduct = (
+	id: string,
+	key: string | undefined,
+	variantId: number,
+	variantKey: string | undefined,
+	sku: string | undefined
+) => ({
+	...ctoolsProduct(id),
+	key,
+	masterVariant: {
+		...ctoolsProduct(id).masterVariant,
+		id: variantId,
+		key: variantKey,
+		sku
+	}
+})
+
+const identifiedExampleProduct = (
+	id: string,
+	key: string | undefined,
+	variantId: number,
+	variantKey: string | undefined,
+	sku: string | undefined
+) => ({
+	...exampleProduct(id),
+	...(key !== undefined ? { key } : {}),
+	variants: [
+		{
+			...exampleProduct(id).variants[0],
+			...(variantKey !== undefined ? { key: variantKey } : {}),
+			id: `${variantId}`,
+			sku: sku ?? ''
+		}
+	]
+})
+
+const configuredProduct = {
+	...identifiedProduct('configured-id', 'configured-key', 1, 'master-key', 'master-sku'),
+	variants: [{
+		...identifiedProduct('configured-id', 'configured-key', 2, 'variant-key', 'variant-sku').masterVariant
+	}]
+}
+
 const commerceRequests: MockFixture = {
 	get: {
 		'https://api.europe-west1.gcp.commercetools.com/test/categories?offset=0&limit=500': {
@@ -30,6 +73,62 @@ const commerceRequests: MockFixture = {
 		},
 		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=id%3A%22MissingID%22&offset=0&limit=20': {
 			data: ctoolsSearchResult(0, 20, 0, [])
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=id%3A%22configured-id%22&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(1, 20, 0, []),
+				results: [configuredProduct]
+			}
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=key%3A%22product-b%22%2C%22product-a%22&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(2, 20, 0, []),
+				results: [
+					identifiedProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a'),
+					identifiedProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b')
+				]
+			}
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=variants.key%3A%22variant-b%22%2C%22variant-a%22&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(2, 20, 0, []),
+				results: [
+					identifiedProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a'),
+					identifiedProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b')
+				]
+			}
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=variants.sku%3A%22sku-a%22%2C%22missing-sku%22&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(1, 20, 0, []),
+				results: [identifiedProduct('product-a-id', undefined, 1, undefined, 'sku-a')]
+			}
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=variants.id%3A2%2C1&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(2, 20, 0, []),
+				results: [
+					identifiedProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a'),
+					identifiedProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b')
+				]
+			}
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=key%3A%2211111111-1111-4111-8111-111111111111%22&offset=0&limit=20': {
+			data: ctoolsSearchResult(0, 20, 0, [])
+		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=id%3A%2211111111-1111-4111-8111-111111111111%22&offset=0&limit=20': {
+			data: {
+				...ctoolsSearchResult(1, 20, 0, []),
+				results: [
+					identifiedProduct(
+						'11111111-1111-4111-8111-111111111111',
+						'legacy-product',
+						1,
+						'legacy-variant',
+						'legacy-sku'
+					)
+				]
+			}
 		},
 		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?text.en=%22Hit%22&offset=0&limit=20': {
 			data: ctoolsSearchResult(30, 20, 0)
@@ -209,6 +308,97 @@ describe('commercetools integration', function() {
 			null,
 			exampleProduct('ExampleID2')
 		])
+	})
+
+	test('getProducts by identifiers', async () => {
+		const scenarios = [
+			{
+				identifier: { value: 'product', product: 'key' },
+				productIds: 'product-b,product-a',
+				query: 'filter=key%3A%22product-b%22%2C%22product-a%22&offset=0&limit=20',
+				expected: [
+					identifiedExampleProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b'),
+					identifiedExampleProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a')
+				]
+			},
+			{
+				identifier: { value: 'variant', variant: 'key' },
+				productIds: 'variant-b,variant-a',
+				query: 'filter=variants.key%3A%22variant-b%22%2C%22variant-a%22&offset=0&limit=20',
+				expected: [
+					identifiedExampleProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b'),
+					identifiedExampleProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a')
+				]
+			},
+			{
+				identifier: { value: 'variant' },
+				productIds: 'sku-a,missing-sku',
+				query: 'filter=variants.sku%3A%22sku-a%22%2C%22missing-sku%22&offset=0&limit=20',
+				expected: [identifiedExampleProduct('product-a-id', undefined, 1, undefined, 'sku-a'), null]
+			},
+			{
+				identifier: { value: 'variant', variant: 'id' },
+				productIds: '2,1',
+				query: 'filter=variants.id%3A2%2C1&offset=0&limit=20',
+				expected: [
+					identifiedExampleProduct('product-b-id', 'product-b', 2, 'variant-b', 'sku-b'),
+					identifiedExampleProduct('product-a-id', 'product-a', 1, 'variant-a', 'sku-a')
+				]
+			}
+		] as const
+
+		for (const [index, scenario] of scenarios.entries()) {
+			const requestStart = requests.length
+			const result = await codec.getProducts({
+				productIds: scenario.productIds,
+				identifier: scenario.identifier
+			})
+
+			const expectedRequests = index === 0 ?
+				[oauthRequest, searchRequest(scenario.query)] :
+				[searchRequest(scenario.query)]
+
+			expect(requests.slice(requestStart)).toEqual(expectedRequests)
+			expect(result).toEqual(scenario.expected)
+		}
+	})
+
+	test('getProducts with default product ID keeps legacy variant selection', async () => {
+		const result = await codec.getProducts({
+			productIds: 'configured-id',
+			identifier: {
+				value: 'product',
+				product: 'id'
+			}
+		})
+
+		expect(requests).toEqual([
+			oauthRequest,
+			searchRequest('filter=id%3A%22configured-id%22&offset=0&limit=20')
+		])
+		expect(result).toEqual([
+			identifiedExampleProduct('configured-id', 'configured-key', 2, 'variant-key', 'variant-sku')
+		])
+	})
+
+	test('getProduct reloads a legacy UUID with a custom identifier', async () => {
+		const identifier = '11111111-1111-4111-8111-111111111111'
+		const result = await codec.getProduct({
+			id: identifier,
+			identifier: {
+				value: 'product',
+				product: 'key'
+			}
+		})
+
+		expect(requests).toEqual([
+			oauthRequest,
+			searchRequest(`filter=key%3A%22${identifier}%22&offset=0&limit=20`),
+			searchRequest(`filter=id%3A%22${identifier}%22&offset=0&limit=20`)
+		])
+		expect(result).toEqual(
+			identifiedExampleProduct(identifier, 'legacy-product', 1, 'legacy-variant', 'legacy-sku')
+		)
 	})
 
 	test('getRawProducts', async () => {

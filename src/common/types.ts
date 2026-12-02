@@ -33,6 +33,7 @@ export type CommerceObject = Identifiable & {
  * Product with descriptions, images, categories and variants.
  */
 export type Product = CommerceObject & {
+	key?: string
 	shortDescription?: string
 	longDescription?: string
 	imageSetId?: string
@@ -45,6 +46,7 @@ export type Product = CommerceObject & {
  */
 export type Variant = {
 	id: string
+	key?: string
 	sku: string
 	listPrice: string
 	salePrice: string
@@ -98,6 +100,26 @@ export type CommonArgs = {
 export type GetCommerceObjectArgs = CommonArgs & {
 	id?: string
 	slug?: string
+	identifier?: IdentifierConfig
+}
+
+/**
+ * Supported product identifiers.
+ */
+export type ProductIdentifier = 'id' | 'key'
+
+/**
+ * Supported variant identifiers.
+ */
+export type VariantIdentifier = 'id' | 'key' | 'sku'
+
+/**
+ * Configuration for locating and exposing product identifiers.
+ */
+export type IdentifierConfig = {
+	value?: 'product' | 'variant'
+	product?: ProductIdentifier
+	variant?: VariantIdentifier
 }
 
 /**
@@ -107,6 +129,7 @@ export type GetProductsArgs = CommonArgs & PaginationArgs & {
 	keyword?: string
 	productIds?: string
 	category?: Category
+	identifier?: IdentifierConfig
 }
 
 /**

@@ -52,7 +52,7 @@ export interface CTProduct {
 	searchKeywords: CategoryOrderHints;
 	hasStagedChanges: boolean;
 	published: boolean;
-	key: string;
+	key?: string;
 	taxCategory: CTType;
 	createdAt: string;
 	lastModifiedAt: string;
@@ -69,7 +69,8 @@ export interface CategoryOrderHints {
 
 export interface CTVariant {
 	id: number;
-	sku: string;
+	key?: string;
+	sku?: string;
 	prices: CTPrice[];
 	images: Image[];
 	attributes: Attribute[];
