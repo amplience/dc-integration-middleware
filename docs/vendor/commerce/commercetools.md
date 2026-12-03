@@ -65,3 +65,7 @@ Set `value` to `variant` to look up the requested values by the configured
 Variant identifier. Results retain the requested order and missing values are
 returned as `null`. A Product UUID is retried as a Product ID so content saved
 before changing to keys can still be reloaded.
+
+Commercetools search requests are capped at 10,000 entities. Pagination stops
+at that ceiling and never requests an offset beyond it; the returned `total` is
+also capped at 10,000.

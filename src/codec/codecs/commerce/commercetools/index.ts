@@ -18,7 +18,9 @@ import { Attribute, CTCategory, CTProduct, CTVariant, Localizable } from './type
 import { formatMoneyString, quoteProductIdString } from '../../../../common/util'
 import { getPageByQuery, paginate, paginateArgs } from '../../pagination'
 import { catchAxiosErrors } from '../../codec-error'
-import { getProductsArgError } from '../../common'
+import { getProductsArgError, logResponse } from '../../common'
+
+const entityLimit = 10000
 
 /**
  * Commercetools Codec config properties
@@ -224,6 +226,54 @@ const isUuid = (value: string) =>
 const formatFilterValues = (values: string, quoteValues: boolean) =>
 	quoteValues ? quoteProductIdString(values) : values
 
+type ProductPage = {
+	data: CTProduct[]
+	total: number
+}
+
+const addPageParameters = (url: string, offset: number, limit: number): string => {
+	const urlObject = new URL(`http://a${url}`)
+	urlObject.searchParams.append('offset', `${offset}`)
+	urlObject.searchParams.append('limit', `${limit}`)
+	return urlObject.toString().substring(8)
+}
+
+const paginateProducts = async (
+	requestPage: (page: number, pageSize: number) => Promise<ProductPage>,
+	args: GetProductsArgs
+): Promise<CTProduct[]> => {
+	const pageSize = Number(args.pageSize ?? 20)
+	const pageNum = Number(args.pageNum ?? 0)
+	const pageCount = args.pageCount == null ? undefined : Number(args.pageCount)
+	const startOffset = pageNum * pageSize
+	const remaining = Math.max(entityLimit - startOffset, 0)
+	const pageLimit = Math.ceil(remaining / pageSize)
+	const limitedPageCount = pageCount == null ? pageLimit : Math.min(pageCount, pageLimit)
+
+	if (limitedPageCount === 0) {
+		args.pageSize = pageSize
+		args.pageNum = pageNum
+		args.total = entityLimit
+		return []
+	}
+
+	const paginationArgs = {
+		...args,
+		pageCount: limitedPageCount
+	}
+	const products = await paginateArgs<CTProduct>(requestPage, paginationArgs)
+
+	args.pageSize = paginationArgs.pageSize
+	args.pageNum = paginationArgs.pageNum
+	args.total = paginationArgs.total
+
+	if (pageCount != null) {
+		args.pageCount = pageCount
+	}
+
+	return products
+}
+
 /**
  * Commerce Codec that integrates with Commercetools.
  */
@@ -232,6 +282,29 @@ export class CommercetoolsCodec extends CommerceCodec {
 	rest: OAuthRestClientInterface
 
 	getPage = getPageByQuery('offset', 'limit', 'total', 'results')
+
+	getProductPage = (url: string) => async (page: number, pageSize: number): Promise<ProductPage> => {
+		const offset = page * pageSize
+		const remaining = Math.max(entityLimit - offset, 0)
+
+		if (remaining === 0) {
+			return {
+				data: [],
+				total: entityLimit
+			}
+		}
+
+		const limit = Math.min(pageSize, remaining)
+		const requestUrl = addPageParameters(url, offset, limit)
+		const response = await this.rest.get({ url: requestUrl })
+
+		logResponse('get', requestUrl, response)
+
+		return {
+			data: response?.results ?? [],
+			total: Math.min(response?.total ?? 0, entityLimit)
+		}
+	}
 
 	/**
 	 * @inheritdoc
@@ -288,8 +361,8 @@ export class CommercetoolsCodec extends CommerceCodec {
 			const lookupIdentifiers = identifiers.filter(identifier => identifier.length > 0)
 			const filterValues = formatFilterValues(lookupIdentifiers.join(','), resolvedIdentifier.quoteValues)
 			const foundProducts = lookupIdentifiers.length > 0 ?
-				await paginateArgs<CTProduct>(
-					this.getPage(this.rest, `/product-projections/search?filter=${resolvedIdentifier.filter}:${filterValues}`),
+				await paginateProducts(
+					this.getProductPage(`/product-projections/search?filter=${resolvedIdentifier.filter}:${filterValues}`),
 					args
 				) :
 				[]
@@ -303,8 +376,8 @@ export class CommercetoolsCodec extends CommerceCodec {
 			)
 
 			if (missingLegacyIds.length > 0) {
-				const legacyProducts = await paginateArgs<CTProduct>(
-					this.getPage(this.rest, `/product-projections/search?filter=id:${quoteProductIdString(missingLegacyIds.join(','))}`),
+				const legacyProducts = await paginateProducts(
+					this.getProductPage(`/product-projections/search?filter=id:${quoteProductIdString(missingLegacyIds.join(','))}`),
 					args
 				)
 
@@ -313,9 +386,15 @@ export class CommercetoolsCodec extends CommerceCodec {
 				)
 			}
 		} else if (args.keyword) {
-			products = (await paginateArgs<CTProduct>(this.getPage(this.rest, `/product-projections/search?text.en="${args.keyword}"`), args))
+			products = await paginateProducts(
+				this.getProductPage(`/product-projections/search?text.en="${args.keyword}"`),
+				args
+			)
 		} else if (args.category) {
-			products = (await paginateArgs<CTProduct>(this.getPage(this.rest, `/product-projections/search?filter=categories.id: subtree("${args.category.id}")`), args))
+			products = await paginateProducts(
+				this.getProductPage(`/product-projections/search?filter=categories.id: subtree("${args.category.id}")`),
+				args
+			)
 		} else {
 			throw getProductsArgError(method)
 		}

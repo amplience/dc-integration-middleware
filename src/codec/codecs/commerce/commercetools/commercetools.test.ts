@@ -136,6 +136,14 @@ const commerceRequests: MockFixture = {
 		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?text.en=%22Hit%22&offset=20&limit=20': {
 			data: ctoolsSearchResult(30, 20, 1)
 		},
+		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?text.en=%22Many%22&offset=9980&limit=20': {
+			data: {
+				...ctoolsSearchResult(20, 20, 0),
+				total: 15000,
+				offset: 9980,
+				results: Array.from({length: 20}).map((_, index) => ctoolsProduct(`Many${9980 + index}`))
+			}
+		},
 		'https://api.europe-west1.gcp.commercetools.com/test/product-projections/search?filter=categories.id%3A+subtree%28%22men-id%22%29&offset=0&limit=20': {
 			data: ctoolsSearchResult(30, 20, 0)
 		},
@@ -252,6 +260,41 @@ describe('commercetools integration', function() {
 
 		expect(args.total).toEqual(30)
 		expect(result).toEqual(Array.from({length: 10}).map((_, index) => exampleProduct('Hit' + (index + 20))))
+	})
+
+	test('getProducts stops at the Commercetools entity limit', async () => {
+		const args = {
+			keyword: 'Many',
+			pageNum: 499
+		}
+
+		const result = await codec.getProducts(args)
+
+		expect(requests).toEqual([
+			oauthRequest,
+			searchRequest('text.en=%22Many%22&offset=9980&limit=20')
+		])
+		expect(args).toMatchObject({
+			pageNum: 499,
+			pageSize: 20,
+			total: 10000
+		})
+		expect(result).toHaveLength(20)
+	})
+
+	test('getProducts beyond the Commercetools entity limit does not request', async () => {
+		const args = {
+			keyword: 'Many',
+			pageNum: 500
+		}
+
+		await expect(codec.getProducts(args)).resolves.toEqual([])
+		expect(requests).toEqual([])
+		expect(args).toMatchObject({
+			pageNum: 500,
+			pageSize: 20,
+			total: 10000
+		})
 	})
 
 	test('getProducts paginated (category)', async () => {
