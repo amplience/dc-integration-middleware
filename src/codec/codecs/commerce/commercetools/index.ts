@@ -6,9 +6,10 @@ import {
 	CommonArgs, 
 	GetProductsArgs, 
 	Identifiable, 
+	IdentifierConfig,
 	OAuthRestClient, 
 	OAuthRestClientInterface, 
-	Product 
+	Product
 } from '../../../../common'
 import _ from 'lodash'
 import { CodecPropertyConfig, CommerceCodecType, CommerceCodec } from '../../core'
@@ -17,7 +18,9 @@ import { Attribute, CTCategory, CTProduct, CTVariant, Localizable } from './type
 import { formatMoneyString, quoteProductIdString } from '../../../../common/util'
 import { getPageByQuery, paginate, paginateArgs } from '../../pagination'
 import { catchAxiosErrors } from '../../codec-error'
-import { getProductsArgError, mapIdentifiers } from '../../common'
+import { getProductsArgError, logResponse } from '../../common'
+
+const entityLimit = 10000
 
 /**
  * Commercetools Codec config properties
@@ -138,18 +141,24 @@ const mapCategory = (category: CTCategory, categories: CTCategory[], args: Commo
  * @param args Commercetools product
  * @returns Method to map a Commercetools product to a common one
  */
-const mapProduct = (args: CommonArgs) => (product: CTProduct | null): (Product | null) => {
+const mapProduct = (args: GetProductsArgs) => (product: CTProduct | null): (Product | null) => {
 	if (!product) {
 		return null
 	}
 
+	const includesMasterVariant = args.identifier?.value === 'variant' || args.identifier?.product === 'key'
+	const variants = includesMasterVariant ?
+		[product.masterVariant, ...product.variants] :
+		(_.isEmpty(product.variants) ? [product.masterVariant] : product.variants)
+
 	return {
 		id: product.id,
+		...(args.identifier && product.key !== undefined ? { key: product.key } : {}),
 		name: localize(product.name, args),
 		longDescription: product.description && localize(product.description, args),
 		shortDescription: product.description && localize(product.description, args),
 		slug: localize(product.slug, args),
-		variants: _.isEmpty(product.variants) ? [product.masterVariant].map(mapVariant(args)) : product.variants.map(mapVariant(args)),
+		variants: variants.map(mapVariant(args)),
 		categories: []
 	}
 }
@@ -159,10 +168,11 @@ const mapProduct = (args: CommonArgs) => (product: CTProduct | null): (Product |
  * @param args Commercetools variant
  * @returns Method to map a Commercetools variant to a common one
  */
-const mapVariant = (args: CommonArgs) => (variant: CTVariant) => {
+const mapVariant = (args: GetProductsArgs) => (variant: CTVariant) => {
 	return {
 		id: `${variant.id}`,
-		sku: variant.sku,
+		...(args.identifier && variant.key !== undefined ? { key: variant.key } : {}),
+		sku: variant.sku ?? '',
 		images: variant.images,
 		listPrice: findPrice(variant, args),
 
@@ -170,6 +180,98 @@ const mapVariant = (args: CommonArgs) => (variant: CTVariant) => {
 		salePrice: findPrice(variant, args),
 		attributes: _.zipObject(variant.attributes.map(a => a.name), variant.attributes.map(getAttributeValue(args)))
 	}
+}
+
+type ResolvedProductIdentifier = {
+	filter: string
+	getValues: (product: CTProduct) => (string | number | undefined)[]
+	quoteValues: boolean
+}
+
+const resolveProductIdentifier = (identifier?: IdentifierConfig): ResolvedProductIdentifier => {
+	const value = identifier?.value ?? 'product'
+
+	if (value === 'variant') {
+		const field = identifier?.variant ?? 'sku'
+
+		return {
+			filter: `variants.${field}`,
+			getValues: product => [product.masterVariant, ...product.variants]
+				.map(variant => variant?.[field]),
+			quoteValues: field !== 'id'
+		}
+	}
+
+	const field = identifier?.product ?? 'id'
+
+	return {
+		filter: field,
+		getValues: product => [product[field]],
+		quoteValues: true
+	}
+}
+
+const matchProductsByIdentifier = (
+	values: string[],
+	products: CTProduct[],
+	getValues: (product: CTProduct) => (string | number | undefined)[]
+): (CTProduct | null)[] =>
+	values.map(value => products.find(product =>
+		getValues(product).some(identifier => identifier != null && `${identifier}` === value)
+	) ?? null)
+
+const isUuid = (value: string) =>
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+
+const formatFilterValues = (values: string, quoteValues: boolean) =>
+	quoteValues ? quoteProductIdString(values) : values
+
+type ProductPage = {
+	data: CTProduct[]
+	total: number
+}
+
+const addPageParameters = (url: string, offset: number, limit: number): string => {
+	const urlObject = new URL(`http://a${url}`)
+	urlObject.searchParams.append('offset', `${offset}`)
+	urlObject.searchParams.append('limit', `${limit}`)
+	return urlObject.toString().substring(8)
+}
+
+const paginateProducts = async (
+	requestPage: (page: number, pageSize: number) => Promise<ProductPage>,
+	args: GetProductsArgs
+): Promise<CTProduct[]> => {
+	const pageSize = Number(args.pageSize ?? 20)
+	const pageNum = Number(args.pageNum ?? 0)
+	const pageCount = args.pageCount == null ? undefined : Number(args.pageCount)
+	const startOffset = pageNum * pageSize
+	const remaining = Math.max(entityLimit - startOffset, 0)
+	const pageLimit = Math.ceil(remaining / pageSize)
+	const limitedPageCount = pageCount == null ? pageLimit : Math.min(pageCount, pageLimit)
+
+	if (limitedPageCount === 0) {
+		args.pageSize = pageSize
+		args.pageNum = pageNum
+		args.total = entityLimit
+		return []
+	}
+
+	const paginationArgs = {
+		...args,
+		pageCount: limitedPageCount
+	}
+	const products = await paginateArgs<CTProduct>(requestPage, paginationArgs)
+
+	args.pageSize = paginationArgs.pageSize
+	args.pageNum = paginationArgs.pageNum
+	args.total = paginationArgs.total
+
+	if (pageCount != null) {
+		args.pageCount = pageCount
+	}
+
+	return products
 }
 
 /**
@@ -180,6 +282,29 @@ export class CommercetoolsCodec extends CommerceCodec {
 	rest: OAuthRestClientInterface
 
 	getPage = getPageByQuery('offset', 'limit', 'total', 'results')
+
+	getProductPage = (url: string) => async (page: number, pageSize: number): Promise<ProductPage> => {
+		const offset = page * pageSize
+		const remaining = Math.max(entityLimit - offset, 0)
+
+		if (remaining === 0) {
+			return {
+				data: [],
+				total: entityLimit
+			}
+		}
+
+		const limit = Math.min(pageSize, remaining)
+		const requestUrl = addPageParameters(url, offset, limit)
+		const response = await this.rest.get({ url: requestUrl })
+
+		logResponse('get', requestUrl, response)
+
+		return {
+			data: response?.results ?? [],
+			total: Math.min(response?.total ?? 0, entityLimit)
+		}
+	}
 
 	/**
 	 * @inheritdoc
@@ -225,18 +350,51 @@ export class CommercetoolsCodec extends CommerceCodec {
 	/**
 	 * @inheritdoc
 	 */
-	async getRawProducts(args: GetProductsArgs, method = 'getRawProducts'): Promise<CTProduct[]> {
-		let products: CTProduct[] = []
+	async getRawProducts(args: GetProductsArgs, method = 'getRawProducts'): Promise<(CTProduct | null)[]> {
+		let products: (CTProduct | null)[] = []
 
-		if (args.productIds && args.productIds === '') {
+		if (args.productIds === '') {
 			products = []
 		} else if (args.productIds) {
-			const ids = args.productIds.split(',')
-			products = mapIdentifiers(ids, await paginateArgs(this.getPage(this.rest, `/product-projections/search?filter=id:${quoteProductIdString(args.productIds)}`), args))
+			const identifiers = args.productIds.split(',')
+			const resolvedIdentifier = resolveProductIdentifier(args.identifier)
+			const lookupIdentifiers = identifiers.filter(identifier => identifier.length > 0)
+			const filterValues = formatFilterValues(lookupIdentifiers.join(','), resolvedIdentifier.quoteValues)
+			const foundProducts = lookupIdentifiers.length > 0 ?
+				await paginateProducts(
+					this.getProductPage(`/product-projections/search?filter=${resolvedIdentifier.filter}:${filterValues}`),
+					args
+				) :
+				[]
+
+			products = matchProductsByIdentifier(identifiers, foundProducts, resolvedIdentifier.getValues)
+
+			const missingLegacyIds = identifiers.filter((identifier, index) =>
+				products[index] == null &&
+				isUuid(identifier) &&
+				resolvedIdentifier.filter !== 'id'
+			)
+
+			if (missingLegacyIds.length > 0) {
+				const legacyProducts = await paginateProducts(
+					this.getProductPage(`/product-projections/search?filter=id:${quoteProductIdString(missingLegacyIds.join(','))}`),
+					args
+				)
+
+				products = products.map((product, index) =>
+					product ?? legacyProducts.find(legacyProduct => legacyProduct.id === identifiers[index]) ?? null
+				)
+			}
 		} else if (args.keyword) {
-			products = (await paginateArgs<CTProduct>(this.getPage(this.rest, `/product-projections/search?text.en="${args.keyword}"`), args))
+			products = await paginateProducts(
+				this.getProductPage(`/product-projections/search?text.en="${args.keyword}"`),
+				args
+			)
 		} else if (args.category) {
-			products = (await paginateArgs<CTProduct>(this.getPage(this.rest, `/product-projections/search?filter=categories.id: subtree("${args.category.id}")`), args))
+			products = await paginateProducts(
+				this.getProductPage(`/product-projections/search?filter=categories.id: subtree("${args.category.id}")`),
+				args
+			)
 		} else {
 			throw getProductsArgError(method)
 		}

@@ -57,6 +57,7 @@ export type Product = CommerceObject & {
     // id: string (from Identifiable)
     // name: string (from Identifiable)
     // slug: string (from CommerceObject)
+    key?: string
     shortDescription?: string
     longDescription?: string
     imageSetId?: string
@@ -104,6 +105,7 @@ Variants are versions of a product with unique sku, price and image.
  */
 export type Variant = {
     id: string
+    key?: string
     sku: string
     listPrice: string
     salePrice: string
@@ -182,6 +184,30 @@ Get a single product by ID. This method calls getProducts internally.
 
 Get multiple products by ID. Returned data must be in the same order as the request.
 Missing products must return undefined entries in the list, so that the length of the request and response lists are identical even when assets are missing.
+
+`getProducts` accepts an optional identifier configuration. Omitting it preserves
+the default Product ID lookup behavior. Integrations that support the configuration
+can load Products by key and can use Product or Variant values as the requested
+identifier:
+
+```ts
+export type IdentifierConfig = {
+    value?: 'product' | 'variant'
+    product?: 'id' | 'key'
+    variant?: 'id' | 'key' | 'sku'
+}
+
+export type GetProductsArgs = CommonArgs & PaginationArgs & {
+    keyword?: string
+    productIds?: string
+    category?: Category
+    identifier?: IdentifierConfig
+}
+```
+
+The defaults are `value: 'product'`, `product: 'id'`, and `variant: 'sku'`.
+Normalized Product and Variant keys are optional because not every commerce
+platform supplies them.
 
 ##### Edge Cases
 

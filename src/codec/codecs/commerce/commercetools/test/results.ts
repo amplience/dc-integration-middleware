@@ -73,9 +73,18 @@ export const exampleCategoryTreeEs = [
 	}
 ]
 
-export const exampleProduct = (id: string) => ({
+export const exampleProduct = (
+	id: string,
+	identifiers: {
+		key?: string
+		variantKey?: string
+		variantSku?: string
+		variantId?: number
+	} = {}
+) => ({
 	categories: [],
 	id: id,
+	...(identifiers.key !== undefined ? { key: identifiers.key } : {}),
 	longDescription: 'Example description.\n\n',
 	shortDescription: 'Example description.\n\n',
 	name: 'DECIEM PUMP (FOR HIGHER-VISCOSITY NIOD SERUMS, 30ML BOTTLE) - 1PC (P)',
@@ -97,8 +106,9 @@ export const exampleProduct = (id: string) => ({
 			],
 			listPrice: '$2.50',
 			salePrice: '$2.50',
-			sku: '0CAIS5',
-			id: '1'
+			...(identifiers.variantKey !== undefined ? { key: identifiers.variantKey } : {}),
+			sku: identifiers.variantSku ?? '0CAIS5',
+			id: `${identifiers.variantId ?? 1}`
 		},
 	],
 })
